@@ -1,0 +1,24 @@
+{
+  "name": "poko-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3002",
+    "build": "next build",
+    "start": "next start --port 3002",
+    "font:atlas": "node scripts/generate-bitmap-font.mjs"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.96",
+    "@tailwindcss/postcss": "^4.1.12",
+    "@types/node": "^24.5.2",
+    "@types/react": "^19.1.13",
+    "@types/react-dom": "^19.1.9",
+    "next": "^16.0.0",
+    "postcss": "^8.5.6",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "tailwindcss": "^4.1.12",
+    "typescript": "^5.9.2"
+  }
+}
