@@ -1,6 +1,32 @@
 export type AgentState = "working" | "waiting" | "idle" | "offline";
 
-export type OfficeZone = "work" | "rest" | "path" | "focus" | "idle";
+export type OfficeZone = string;
+
+export type OfficeStateTarget =
+  | {
+      kind: "zone";
+      zone: OfficeZone;
+    }
+  | {
+      kind: "offlinePoints";
+      fallbackZone?: OfficeZone;
+    };
+
+export type OfficeNavigationZone = AgentState;
+
+export interface OfficeDoor {
+  id: string;
+  zone: Exclude<OfficeNavigationZone, "waiting">;
+  waitingTiles: [number, number][];
+  zoneTiles: [number, number][];
+  center: [number, number];
+}
+
+export interface OfficeNavigation {
+  waitingTiles: [number, number][];
+  zoneTiles: Record<Exclude<OfficeNavigationZone, "waiting">, [number, number][]>;
+  doors: OfficeDoor[];
+}
 
 export interface ScreenFrameConfig {
   shell: {
@@ -44,13 +70,17 @@ export interface OfficeLayout {
   tileSize: number;
   cols: number;
   rows: number;
+  backgroundImageSrc?: string;
+  navigationMaskSrc?: string;
   blocked: [number, number][];
   furniture: OfficeFurniture[];
-  zones: Record<OfficeZone, [number, number][]>;
+  zones: Record<string, [number, number][]>;
+  stateTargets: Record<AgentState, OfficeStateTarget>;
   spawnPoints: [number, number][];
   offlinePoints: [number, number][];
   patrolPoints: [number, number][];
   seatPoints: [number, number][];
+  navigation?: OfficeNavigation;
 }
 
 export interface CharacterManifest {
@@ -71,12 +101,20 @@ export interface CharacterManifest {
   anchorY: number;
 }
 
+export interface IconSpriteManifest {
+  src: string;
+  frameWidth: number;
+  frameHeight: number;
+  frameCount: number;
+  frameDurationMs: number;
+}
+
 export interface PlatformBinding {
   name: string;
   channel: string;
 }
 
-export interface BotProfileViewModel {
+export interface BotProfileSummary {
   id: string;
   displayName: string;
   emoji: string;
@@ -84,6 +122,11 @@ export interface BotProfileViewModel {
   model: string;
   channel: string;
   platforms: PlatformBinding[];
+  overworldSprite?: CharacterManifest;
+  iconSprite?: IconSpriteManifest;
+}
+
+export interface BotRuntimeViewModel {
   totalTokens: number;
   sessionCount: number;
   lastActive: number | null;
@@ -98,15 +141,21 @@ export interface BotProfileViewModel {
   lastSessionActivity?: number | null;
 }
 
+export interface BotRuntimeStatusPayload extends BotRuntimeViewModel {
+  id: string;
+}
+
+export interface BotProfileViewModel extends BotProfileSummary, BotRuntimeViewModel {}
+
 export interface OfficeAgentViewModel {
   id: string;
   displayName: string;
   state: AgentState;
   statusText: string;
-  targetZone: OfficeZone;
   totalTokens: number;
   sessionCount: number;
   model: string;
+  overworldSprite?: CharacterManifest;
 }
 
 export interface GatewayStatusViewModel {
@@ -122,4 +171,11 @@ export interface DashboardPayload {
   officeAgents: OfficeAgentViewModel[];
   gateway: GatewayStatusViewModel;
   character: CharacterManifest;
+}
+
+export interface LiveStatusSnapshot {
+  checkedAt: number;
+  version: number;
+  bots: BotRuntimeStatusPayload[];
+  officeAgents: OfficeAgentViewModel[];
 }

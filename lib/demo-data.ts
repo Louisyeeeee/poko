@@ -3,8 +3,8 @@ import type {
   BotProfileViewModel,
   CharacterManifest,
   GatewayStatusViewModel,
+  IconSpriteManifest,
   OfficeAgentViewModel,
-  OfficeZone,
 } from "@/lib/types";
 
 const MODELS = ["GPT 5.4", "o3-pro", "GPT 4.1", "gpt-4o-mini"];
@@ -34,6 +34,61 @@ export const DEFAULT_CHARACTER: CharacterManifest = {
   anchorY: 0.9,
 };
 
+export const DEFAULT_ICON_SPRITE: IconSpriteManifest = {
+  src: "/assets/sprites/pikachu-icon.png",
+  frameWidth: 64,
+  frameHeight: 64,
+  frameCount: 2,
+  frameDurationMs: 420,
+};
+
+const CHARMANDER_CHARACTER: CharacterManifest = {
+  ...DEFAULT_CHARACTER,
+  id: "charmander-overworld",
+  name: "Charmander",
+  spritePath: "/assets/sprites/CHARMANDER-overworld.png",
+};
+
+const EISCUE_CHARACTER: CharacterManifest = {
+  ...DEFAULT_CHARACTER,
+  id: "eiscue-overworld",
+  name: "Eiscue",
+  spritePath: "/assets/sprites/EISCUE-overworld.png",
+};
+
+const CHARMANDER_ICON_SPRITE: IconSpriteManifest = {
+  ...DEFAULT_ICON_SPRITE,
+  src: "/assets/sprites/CHARMANDER -icon.png",
+};
+
+const EISCUE_ICON_SPRITE: IconSpriteManifest = {
+  ...DEFAULT_ICON_SPRITE,
+  src: "/assets/sprites/EISCUE-icon.png",
+};
+
+export function spriteSetForAgent(agentId: string): {
+  overworldSprite: CharacterManifest;
+  iconSprite: IconSpriteManifest;
+} {
+  switch (agentId) {
+    case "fireplace-business":
+      return {
+        overworldSprite: CHARMANDER_CHARACTER,
+        iconSprite: CHARMANDER_ICON_SPRITE,
+      };
+    case "amazon-business":
+      return {
+        overworldSprite: EISCUE_CHARACTER,
+        iconSprite: EISCUE_ICON_SPRITE,
+      };
+    default:
+      return {
+        overworldSprite: DEFAULT_CHARACTER,
+        iconSprite: DEFAULT_ICON_SPRITE,
+      };
+  }
+}
+
 function seeded(index: number, salt: number): number {
   return Math.abs(Math.sin(index * 100.13 + salt * 91.7));
 }
@@ -44,19 +99,6 @@ function stateFor(index: number): AgentState {
   if (mod === 1 || mod === 2) return "idle";
   if (mod === 3 || mod === 4) return "waiting";
   return "working";
-}
-
-export function zoneForState(state: AgentState): OfficeZone {
-  switch (state) {
-    case "working":
-      return "work";
-    case "waiting":
-      return "path";
-    case "idle":
-      return "rest";
-    case "offline":
-      return "idle";
-  }
 }
 
 export function buildDemoBots(count = 4): BotProfileViewModel[] {
@@ -85,6 +127,7 @@ export function buildDemoBots(count = 4): BotProfileViewModel[] {
       currentTaskText: "当前无实时任务",
       currentTaskSource: "none",
       lastSessionActivity: Date.now() - Math.round(seeded(index, 10) * 1000 * 60 * 45),
+      ...spriteSetForAgent(`agent-${index + 1}`),
     };
   });
 }
@@ -95,10 +138,10 @@ export function buildOfficeAgents(bots: BotProfileViewModel[]): OfficeAgentViewM
     displayName: bot.displayName,
     state: bot.state,
     statusText: bot.statusText,
-    targetZone: zoneForState(bot.state),
     totalTokens: bot.totalTokens,
     sessionCount: bot.sessionCount,
     model: bot.model,
+    overworldSprite: bot.overworldSprite,
   }));
 }
 

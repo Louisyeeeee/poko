@@ -8,20 +8,27 @@ import {
   buildGatewayStatus,
   buildOfficeAgents,
   DEFAULT_CHARACTER,
+  spriteSetForAgent,
 } from "@/lib/demo-data";
 import type {
   AgentState,
+  BotProfileSummary,
+  BotRuntimeStatusPayload,
   BotProfileViewModel,
+  BotRuntimeViewModel,
   CharacterManifest,
   DashboardPayload,
   GatewayStatusViewModel,
+  LiveStatusSnapshot,
   OfficeAgentViewModel,
   PlatformBinding,
 } from "@/lib/types";
 
 const ACTIVE_SESSION_WINDOW_MS = 45 * 60 * 1000;
+const CRON_DUTY_CACHE_TTL_MS = 60 * 1000;
 const HISTORY_TAIL_CHUNK_BYTES = 64 * 1024;
 const HISTORY_TAIL_TARGET_LINES = 40;
+const LIVE_STATUS_REFRESH_INTERVAL_MS = 1000;
 const STATUS_TEXT: Record<AgentState, string> = {
   working: "工作中",
   waiting: "等待中",
@@ -80,16 +87,6 @@ type RawConfig = Record<string, unknown> & {
   bindings?: Array<Record<string, unknown>>;
 };
 
-type AgentBaseProfile = {
-  id: string;
-  displayName: string;
-  emoji: string;
-  level: number;
-  model: string;
-  channel: string;
-  platforms: PlatformBinding[];
-};
-
 type RuntimeSessionRecord = {
   sessionKey: string;
   agentId: string;
@@ -115,6 +112,34 @@ type CronDutySnapshot = {
   available: boolean;
   scheduledIds: Set<string>;
 };
+
+type TimedCache<T> = {
+  value?: T;
+  expiresAt: number;
+  inflight?: Promise<T>;
+};
+
+type LiveStatusListener = (snapshot: LiveStatusSnapshot) => void;
+
+type LiveStatusStore = {
+  snapshot: LiveStatusSnapshot | null;
+  signature: string | null;
+  version: number;
+  listeners: Set<LiveStatusListener>;
+  refreshPromise: Promise<LiveStatusSnapshot> | null;
+  intervalHandle: ReturnType<typeof setInterval> | null;
+};
+
+const liveStatusStore: LiveStatusStore = {
+  snapshot: null,
+  signature: null,
+  version: 0,
+  listeners: new Set(),
+  refreshPromise: null,
+  intervalHandle: null,
+};
+
+const cronDutyCache = new Map<string, TimedCache<CronDutySnapshot>>();
 
 function getOpenClawHomePath(): string {
   return process.env.OPENCLAW_HOME || path.join(os.homedir(), ".openclaw");
@@ -195,6 +220,24 @@ async function execOpenClawCapture(args: string[]): Promise<{ stdout: string; st
   });
 }
 
+async function readThroughCache<T>(cache: TimedCache<T>, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  if (cache.value && cache.expiresAt > now) return cache.value;
+  if (cache.inflight) return cache.inflight;
+
+  cache.inflight = loader()
+    .then((value) => {
+      cache.value = value;
+      cache.expiresAt = Date.now() + ttlMs;
+      return value;
+    })
+    .finally(() => {
+      cache.inflight = undefined;
+    });
+
+  return cache.inflight;
+}
+
 function readPlatforms(agent: RawAgent): PlatformBinding[] {
   const source = asArray(agent.platforms ?? agent.bindings ?? agent.channels);
   if (source.length === 0) {
@@ -247,7 +290,7 @@ function defaultWorkspacePath(): string {
   return path.join(getOpenClawHomePath(), "workspace");
 }
 
-async function buildBaseProfiles(config: RawConfig | null): Promise<AgentBaseProfile[]> {
+async function buildBaseProfiles(config: RawConfig | null): Promise<BotProfileSummary[]> {
   if (!config) return [];
   const rawAgents = readAgentList(config);
   if (rawAgents.length === 0) return [];
@@ -279,9 +322,51 @@ async function buildBaseProfiles(config: RawConfig | null): Promise<AgentBasePro
         ),
         channel: inferredPlatforms[0]?.channel ?? "Unknown",
         platforms: inferredPlatforms,
+        ...spriteSetForAgent(agentId),
       };
     }),
   );
+}
+
+function toBotProfileSummary(bot: BotProfileViewModel): BotProfileSummary {
+  return {
+    id: bot.id,
+    displayName: bot.displayName,
+    emoji: bot.emoji,
+    level: bot.level,
+    model: bot.model,
+    channel: bot.channel,
+    platforms: bot.platforms,
+    overworldSprite: bot.overworldSprite,
+    iconSprite: bot.iconSprite,
+  };
+}
+
+function toBotRuntimeViewModel(bot: BotProfileViewModel): BotRuntimeViewModel {
+  return {
+    totalTokens: bot.totalTokens,
+    sessionCount: bot.sessionCount,
+    lastActive: bot.lastActive,
+    state: bot.state,
+    statusText: bot.statusText,
+    activeSessions: bot.activeSessions,
+    liveStateRaw: bot.liveStateRaw,
+    dutyScheduled: bot.dutyScheduled,
+    dutyText: bot.dutyText,
+    currentTaskText: bot.currentTaskText,
+    currentTaskSource: bot.currentTaskSource,
+    lastSessionActivity: bot.lastSessionActivity,
+  };
+}
+
+function mergeBotProfile(
+  summary: BotProfileSummary,
+  runtime: BotRuntimeViewModel,
+): BotProfileViewModel {
+  return {
+    ...summary,
+    ...runtime,
+  };
 }
 
 function extractAgentIdFromSessionKey(sessionKey: string | undefined): string | undefined {
@@ -629,6 +714,7 @@ function resolveCronAgentId(job: Record<string, unknown>): string | undefined {
 
 async function loadCronDuty(agentIds: string[]): Promise<CronDutySnapshot> {
   const canonicalAgentIds = new Map(agentIds.map((agentId) => [agentId.trim().toLowerCase(), agentId] as const));
+  const cacheKey = [...canonicalAgentIds.keys()].sort().join("|");
   const summarize = (parsed: unknown): CronDutySnapshot => {
     const scheduledIds = new Set<string>();
 
@@ -646,22 +732,29 @@ async function loadCronDuty(agentIds: string[]): Promise<CronDutySnapshot> {
     };
   };
 
-  const { stdout } = await execOpenClawCapture(["cron", "list", "--json"]);
-  const parsedFromCli = parseJsonText(stdout);
-  if (parsedFromCli) return summarize(parsedFromCli);
-
-  try {
-    const raw = await readFile(getCronJobsPath(), "utf8");
-    const parsedFromFile = parseJsonText(raw);
-    if (parsedFromFile) return summarize(parsedFromFile);
-  } catch {
-    // Fall through to unknown duty state.
-  }
-
-  return {
-    available: false,
-    scheduledIds: new Set<string>(),
+  const cache = cronDutyCache.get(cacheKey) ?? {
+    expiresAt: 0,
   };
+  cronDutyCache.set(cacheKey, cache);
+
+  return readThroughCache(cache, CRON_DUTY_CACHE_TTL_MS, async () => {
+    const { stdout } = await execOpenClawCapture(["cron", "list", "--json"]);
+    const parsedFromCli = parseJsonText(stdout);
+    if (parsedFromCli) return summarize(parsedFromCli);
+
+    try {
+      const raw = await readFile(getCronJobsPath(), "utf8");
+      const parsedFromFile = parseJsonText(raw);
+      if (parsedFromFile) return summarize(parsedFromFile);
+    } catch {
+      // Fall through to unknown duty state.
+    }
+
+    return {
+      available: false,
+      scheduledIds: new Set<string>(),
+    };
+  });
 }
 
 function resolveCurrentTask(
@@ -707,10 +800,32 @@ function resolveCurrentTask(
   };
 }
 
-async function normalizeLiveBots(config: RawConfig | null): Promise<BotProfileViewModel[]> {
-  const baseProfiles = await buildBaseProfiles(config);
-  if (baseProfiles.length === 0) return buildDemoBots();
+function demoProfileSummaries(): BotProfileSummary[] {
+  return buildDemoBots().map(toBotProfileSummary);
+}
 
+function demoRuntimeStatuses(): BotRuntimeViewModel[] {
+  return buildDemoBots().map(toBotRuntimeViewModel);
+}
+
+function buildFallbackRuntimeStatus(): BotRuntimeViewModel {
+  return {
+    totalTokens: 0,
+    sessionCount: 0,
+    lastActive: null,
+    state: "idle",
+    statusText: "--",
+    activeSessions: 0,
+    liveStateRaw: undefined,
+    dutyScheduled: null,
+    dutyText: "--",
+    currentTaskText: "当前无实时任务",
+    currentTaskSource: "none",
+    lastSessionActivity: null,
+  };
+}
+
+async function buildBotRuntimeStatuses(baseProfiles: BotProfileSummary[]): Promise<BotRuntimeViewModel[]> {
   const [runtimeSessions, taskMap, cronDuty] = await Promise.all([
     loadRuntimeSessions(baseProfiles.map((profile) => profile.id)),
     readTaskMap(),
@@ -743,7 +858,6 @@ async function normalizeLiveBots(config: RawConfig | null): Promise<BotProfileVi
     const dutyText = cronDuty.available ? (dutyScheduled ? "已排班" : "未排班") : "--";
 
     return {
-      ...profile,
       totalTokens,
       sessionCount: records.length,
       lastActive: lastSessionActivity || null,
@@ -758,6 +872,116 @@ async function normalizeLiveBots(config: RawConfig | null): Promise<BotProfileVi
       lastSessionActivity: lastSessionActivity || null,
     };
   });
+}
+
+async function buildLiveBots(config: RawConfig | null): Promise<BotProfileViewModel[]> {
+  const baseProfiles = await getBotProfileSummaries(config);
+  if (!config || readAgentList(config).length === 0) {
+    const demoStatuses = demoRuntimeStatuses();
+    return baseProfiles.map((profile, index) =>
+      mergeBotProfile(profile, demoStatuses[index] ?? buildFallbackRuntimeStatus()),
+    );
+  }
+
+  const runtimeStatuses = await buildBotRuntimeStatuses(baseProfiles);
+  return baseProfiles.map((profile, index) =>
+    mergeBotProfile(profile, runtimeStatuses[index] ?? buildFallbackRuntimeStatus()),
+  );
+}
+
+function toLiveStatusBots(bots: BotProfileViewModel[]): BotRuntimeStatusPayload[] {
+  return bots.map((bot) => ({
+    id: bot.id,
+    ...toBotRuntimeViewModel(bot),
+  }));
+}
+
+function snapshotSignature(
+  bots: BotRuntimeStatusPayload[],
+  officeAgents: OfficeAgentViewModel[],
+): string {
+  return JSON.stringify({ bots, officeAgents });
+}
+
+function broadcastLiveStatus(snapshot: LiveStatusSnapshot) {
+  liveStatusStore.listeners.forEach((listener) => listener(snapshot));
+}
+
+async function computeLiveStatusSnapshot(): Promise<LiveStatusSnapshot> {
+  const config = await readConfigFile();
+  const bots = await buildLiveBots(config);
+  const officeAgents = buildOfficeAgents(bots);
+  const runtimeBots = toLiveStatusBots(bots);
+  const checkedAt = Date.now();
+  const signature = snapshotSignature(runtimeBots, officeAgents);
+
+  if (liveStatusStore.signature === signature && liveStatusStore.snapshot) {
+    const nextSnapshot = {
+      ...liveStatusStore.snapshot,
+      checkedAt,
+    };
+    liveStatusStore.snapshot = nextSnapshot;
+    return nextSnapshot;
+  }
+
+  const nextSnapshot: LiveStatusSnapshot = {
+    checkedAt,
+    version: liveStatusStore.version + 1,
+    bots: runtimeBots,
+    officeAgents,
+  };
+
+  liveStatusStore.signature = signature;
+  liveStatusStore.version = nextSnapshot.version;
+  liveStatusStore.snapshot = nextSnapshot;
+  broadcastLiveStatus(nextSnapshot);
+  return nextSnapshot;
+}
+
+async function refreshLiveStatusSnapshot(): Promise<LiveStatusSnapshot> {
+  if (liveStatusStore.refreshPromise) return liveStatusStore.refreshPromise;
+
+  liveStatusStore.refreshPromise = computeLiveStatusSnapshot().finally(() => {
+    liveStatusStore.refreshPromise = null;
+  });
+
+  return liveStatusStore.refreshPromise;
+}
+
+function ensureLiveStatusLoop() {
+  if (liveStatusStore.intervalHandle) return;
+  void refreshLiveStatusSnapshot();
+  liveStatusStore.intervalHandle = setInterval(() => {
+    void refreshLiveStatusSnapshot();
+  }, LIVE_STATUS_REFRESH_INTERVAL_MS);
+}
+
+function stopLiveStatusLoopIfIdle() {
+  if (liveStatusStore.listeners.size > 0 || !liveStatusStore.intervalHandle) return;
+  clearInterval(liveStatusStore.intervalHandle);
+  liveStatusStore.intervalHandle = null;
+}
+
+export function subscribeToLiveStatus(listener: LiveStatusListener): () => void {
+  liveStatusStore.listeners.add(listener);
+  ensureLiveStatusLoop();
+
+  return () => {
+    liveStatusStore.listeners.delete(listener);
+    stopLiveStatusLoopIfIdle();
+  };
+}
+
+export async function getLiveStatusSnapshot(): Promise<LiveStatusSnapshot> {
+  const latestSnapshot = liveStatusStore.snapshot;
+  const isFresh =
+    latestSnapshot && Date.now() - latestSnapshot.checkedAt <= LIVE_STATUS_REFRESH_INTERVAL_MS;
+  if (isFresh) return latestSnapshot;
+  return refreshLiveStatusSnapshot();
+}
+
+async function normalizeLiveBots(config: RawConfig | null): Promise<BotProfileViewModel[]> {
+  return buildLiveBots(config);
 }
 
 function normalizeGateway(config: Record<string, unknown> | null): GatewayStatusViewModel {
@@ -785,15 +1009,45 @@ export async function getDashboardPayload(): Promise<DashboardPayload> {
   };
 }
 
+export async function getBotProfileSummaries(config?: RawConfig | null): Promise<BotProfileSummary[]> {
+  const resolvedConfig = config === undefined ? await readConfigFile() : config;
+  const baseProfiles = await buildBaseProfiles(resolvedConfig);
+  return baseProfiles.length > 0 ? baseProfiles : demoProfileSummaries();
+}
+
+export async function getBotRuntimeStatuses(
+  config?: RawConfig | null,
+  baseProfiles?: BotProfileSummary[],
+): Promise<BotRuntimeStatusPayload[]> {
+  if (config === undefined && baseProfiles === undefined) {
+    return (await getLiveStatusSnapshot()).bots;
+  }
+
+  const resolvedConfig = config === undefined ? await readConfigFile() : config;
+  const profiles = baseProfiles ?? (await getBotProfileSummaries(resolvedConfig));
+  if (profiles.length === 0) return [];
+  if (!resolvedConfig || readAgentList(resolvedConfig).length === 0) {
+    const demoStatuses = demoRuntimeStatuses();
+    return profiles.map((profile, index) => ({
+      id: profile.id,
+      ...(demoStatuses[index] ?? buildFallbackRuntimeStatus()),
+    }));
+  }
+
+  const runtimeStatuses = await buildBotRuntimeStatuses(profiles);
+  return profiles.map((profile, index) => ({
+    id: profile.id,
+    ...(runtimeStatuses[index] ?? buildFallbackRuntimeStatus()),
+  }));
+}
+
 export async function getBotProfiles(): Promise<BotProfileViewModel[]> {
   const config = await readConfigFile();
   return normalizeLiveBots(config);
 }
 
 export async function getOfficeAgents(): Promise<OfficeAgentViewModel[]> {
-  const config = await readConfigFile();
-  const liveBots = await normalizeLiveBots(config);
-  return buildOfficeAgents(liveBots);
+  return (await getLiveStatusSnapshot()).officeAgents;
 }
 
 export async function getGateway(): Promise<GatewayStatusViewModel> {

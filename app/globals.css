@@ -143,8 +143,8 @@ button {
 }
 
 .dashboard-screen--top {
-  width: 748px;
-  height: 345px;
+  width: 512px;
+  height: 512px;
 }
 
 .dashboard-screen--bottom {
@@ -182,9 +182,7 @@ button {
 
 .office-shell {
   position: relative;
-  background:
-    linear-gradient(180deg, rgba(13, 26, 45, 0.92), rgba(9, 17, 31, 0.98)),
-    linear-gradient(135deg, rgba(126, 183, 255, 0.12), transparent 55%);
+  background: #09111f;
 }
 
 .office-shell--standalone {
@@ -196,6 +194,7 @@ button {
 .office-canvas {
   width: 100%;
   height: 100%;
+  image-rendering: pixelated;
 }
 
 .office-overlay {
@@ -318,6 +317,38 @@ button {
   height: 100%;
   object-fit: fill;
   image-rendering: pixelated;
+  z-index: 0;
+}
+
+.dex-agent-tabs {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.dex-agent-tab {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  appearance: none;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.dex-agent-tab__image {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.dex-agent-tab:focus-visible {
+  outline: 1px solid #f8fafc;
+  outline-offset: 2px;
 }
 
 .status-working {
@@ -340,12 +371,14 @@ button {
 .dex-icon-sprite {
   position: absolute;
   overflow: hidden;
+  z-index: 1;
 }
 
 .dex-status-icon {
   position: absolute;
-  object-fit: contain;
+  display: block;
   image-rendering: pixelated;
+  z-index: 4;
 }
 
 .dex-loading {

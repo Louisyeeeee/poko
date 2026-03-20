@@ -1,27 +1,20 @@
 {
   "tileSize": 16,
-  "cols": 22,
-  "rows": 10,
-  "blocked": [
-    [0, 0], [1, 0], [2, 0], [6, 0], [7, 0], [12, 0], [18, 0], [19, 0], [20, 0], [21, 0],
-    [0, 8], [0, 9], [21, 8], [21, 9]
-  ],
-  "furniture": [
-    { "type": "desk", "x": 2, "y": 2, "w": 3, "h": 2, "label": "Main Desk" },
-    { "type": "desk", "x": 7, "y": 2, "w": 3, "h": 2, "label": "Focus Desk" },
-    { "type": "server", "x": 16, "y": 1, "w": 3, "h": 3, "label": "Gateway Rack" },
-    { "type": "sofa", "x": 2, "y": 7, "w": 4, "h": 2, "label": "Rest Corner" },
-    { "type": "table", "x": 11, "y": 6, "w": 4, "h": 2, "label": "Meeting Table" }
-  ],
-  "zones": {
-    "work": [[2, 4], [3, 4], [4, 4], [7, 4], [8, 4], [9, 4], [11, 5], [12, 5], [13, 5], [14, 5]],
-    "focus": [[16, 4], [17, 4], [18, 4], [16, 5], [17, 5], [18, 5]],
-    "rest": [[2, 6], [3, 6], [4, 6], [5, 6], [2, 7], [3, 7], [4, 7], [5, 7]],
-    "idle": [[10, 8], [11, 8], [12, 8], [13, 8]],
-    "path": [[1, 5], [5, 5], [6, 5], [10, 5], [15, 5], [19, 5], [10, 7], [15, 7]]
+  "cols": 32,
+  "rows": 32,
+  "backgroundImageSrc": "/assets/maps/map-1773585713897.png",
+  "navigationMaskSrc": "/assets/maps/office-navigation-mask.png",
+  "blocked": [],
+  "furniture": [],
+  "zones": {},
+  "stateTargets": {
+    "working": { "kind": "zone", "zone": "working" },
+    "waiting": { "kind": "zone", "zone": "waiting" },
+    "idle": { "kind": "zone", "zone": "idle" },
+    "offline": { "kind": "zone", "zone": "offline" }
   },
-  "spawnPoints": [[3, 6], [8, 4], [12, 5], [17, 4]],
-  "offlinePoints": [[20, 8], [20, 7]],
-  "patrolPoints": [[1, 5], [5, 5], [10, 5], [15, 5], [19, 5]],
-  "seatPoints": [[3, 4], [8, 4], [12, 5], [17, 4]]
+  "spawnPoints": [[16, 15], [18, 15], [20, 15], [15, 20], [25, 16]],
+  "offlinePoints": [],
+  "patrolPoints": [],
+  "seatPoints": []
 }
